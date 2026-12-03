@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DTR SMART App Launch - EHR launch and SMART authorization APIs (Swagger UI)</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+<style>body{margin:0} .topbar{display:none}</style>
+</head>
+<body>
+<!-- Open this file in a browser. It needs internet access to load Swagger UI from unpkg.com.
+     Without internet: paste "DTR SMART Launch - EHR REST API.openapi.json" into https://editor.swagger.io
+     or any Swagger UI. The specification is embedded below, so this one file is enough. -->
+<div id="swagger-ui"></div>
+<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>
+var spec = {
+  "openapi": "3.0.4",
+  "info": {
+    "title": "DTR SMART App Launch - EHR launch and SMART authorization APIs (built by the EHR team)",
+    "version": "v2",
+    "description": "APIs the **EHR team builds in the EHR application** so the EHR can open a payer's SMART on FHIR DTR app (Da Vinci DTR 2.0.1, SMART App Launch 2.x \"EHR launch\") after CRD order-sign. The EHR application acts as the **SMART authorization server**; the clinician signs in with **any OpenID Connect identity provider (IdP)** the client chooses. Our **FHIR API** is the FHIR server (\"iss\") and already publishes `/.well-known/smart-configuration`, which points the payer's app to the EHR endpoints below.\n\n**Endpoints the EHR team builds**\n- **A1** `POST /api/prior-auth-data/smart-launches` - called by the EHR UI when the clinician opens the DTR app. Client data-API format.\n- **S1** `GET /smart/authorize` - called by the payer's app (browser redirect). Standard OAuth 2.0 / SMART.\n- **S2** `GET /smart/idp-callback` - called by the IdP after the clinician signed in (internal, browser redirect).\n- **S3** `POST /smart/token` - called by the payer's app. Standard OAuth 2.0 / SMART.\n- **S4** `GET /smart/jwks` - public signing keys; read by our FHIR API to check access tokens.\n\n**Important:** S1-S4 must follow the OAuth 2.0 / SMART formats exactly (redirects, form posts, `{ \"error\": ... }` answers). They do **not** use the client data-API envelope (`TOKEN_EXPIRED` / `ERROR_MESSAGE`); a SMART app would not understand it. Only A1 uses the envelope.\n\nTables: `PA_SMART_CLIENT`, `PA_SMART_LAUNCH`, `PA_SMART_AUTH_CODE` (see the SQL file). Paths are proposals - rename them, and tell us, so we put the final URLs in the FHIR API settings."
+  },
+  "servers": [
+    {
+      "url": "{ehrBaseUrl}",
+      "variables": {
+        "ehrBaseUrl": {
+          "default": "https://ehr.example.com",
+          "description": "EHR application base URL"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "1. Launch (called by the EHR)",
+      "description": "Creates the launch and the URL that opens the payer's app."
+    },
+    {
+      "name": "2. SMART authorization (called by the payer's app)",
+      "description": "SMART authorization server endpoints (OAuth 2.0 authorization code + PKCE). Their URLs go into our FHIR API's .well-known/smart-configuration."
+    }
+  ],
+  "paths": {
+    "/api/prior-auth-data/smart-launches": {
+      "post": {
+        "tags": [
+          "1. Launch (called by the EHR)"
+        ],
+        "operationId": "createSmartLaunch",
+        "summary": "A1 - Create a launch; returns the URL that opens the payer's DTR app",
+        "description": "Called by the EHR UI when the clinician clicks the DTR button of an order whose order-sign decision has callDtr = true and a message with link.type = \"smart\".\n\n1. Check the body (InsurancePlanID, PatientID, AppUrl as absolute https URL, at least one order, OrderType ServiceRequest or MedicationRequest).\n2. LaunchID = 32 lowercase hex characters from a cryptographic random generator (never a sequence).\n3. Insert PA_SMART_LAUNCH: CREATED_AT = now (UTC), EXPIRES_AT = now + 15 minutes, ORDERS_JSON = Orders as JSON text, APP_CONTEXT unchanged.\n4. Return LaunchUrl = {AppUrl}?iss={url-encoded FHIR API base URL}&launch={LaunchID} (\"&\" instead of \"?\" when AppUrl already has \"?\").\n\nThe EHR then opens LaunchUrl in a new browser window or tab (not an iframe). Every click = a new launch.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SmartLaunchCreateRequest"
+              },
+              "example": {
+                "InsurancePlanID": 1001,
+                "PatientID": "pat-2",
+                "EncounterID": "enc-2",
+                "UserPractitionerID": "prac-3",
+                "CoverageID": "cov-2",
+                "Orders": [
+                  {
+                    "OrderID": "ord-2-home-pd",
+                    "OrderType": "ServiceRequest"
+                  }
+                ],
+                "AppUrl": "https://dtr.payer.example/launch",
+                "AppContext": "{\"coverage-assertion-id\":\"eeea1400c1b04a0f9b0d2c47e1f3a6d8\",\"questionnaire\":[\"http://example.org/fhir/Questionnaire/home-dialysis-adaptive\"],\"order\":\"ServiceRequest/ord-2-home-pd\",\"coverage\":\"Coverage/cov-2\"}"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Client data-API format. SmartLaunchDetail = the new launch, or null with ERROR_MESSAGE on a validation error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartLaunchCreateResponse"
+                },
+                "examples": {
+                  "created": {
+                    "summary": "Created",
+                    "value": {
+                      "SmartLaunchDetail": {
+                        "LaunchID": "7f3c2a9e41d84b6c9a0e5d1f2b3c4d5e",
+                        "LaunchUrl": "https://dtr.payer.example/launch?iss=https%3A%2F%2Ffhir.provider.example%2FFHIRAPI%2Ffhir%2Fr4&launch=7f3c2a9e41d84b6c9a0e5d1f2b3c4d5e",
+                        "Iss": "https://fhir.provider.example/FHIRAPI/fhir/r4",
+                        "ExpiresAt": "2026-12-02T10:15:00Z"
+                      },
+                      "TOKEN_EXPIRED": "",
+                      "ERROR_MESSAGE": ""
+                    }
+                  },
+                  "invalid": {
+                    "summary": "Validation error",
+                    "value": {
+                      "SmartLaunchDetail": null,
+                      "TOKEN_EXPIRED": "",
+                      "ERROR_MESSAGE": "AppUrl is required and must be an absolute https URL."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error."
+          }
+        }
+      }
+    },
+    "/smart/authorize": {
+      "get": {
+        "tags": [
+          "2. SMART authorization (called by the payer's app)"
+        ],
+        "operationId": "smartAuthorize",
+        "summary": "S1 - Authorize (the payer's app sends the clinician's browser here)",
+        "description": "The URL is published by our FHIR API as `authorization_endpoint`. The payer's app redirects the browser here after reading `.well-known/smart-configuration`.\n\n**Checks, in this order**\n1. `client_id` is in PA_SMART_CLIENT with ENABLED = 1, and `redirect_uri` is one of its REDIRECT_URIS_JSON (exact match). If either fails: show an error page, **do not redirect**.\n2. All other errors: redirect to `redirect_uri?error=...&error_description=...&state={state}`:\n   - `response_type` must be `code` -> else `unsupported_response_type`\n   - `aud` must equal the FHIR API base URL (iss) -> else `invalid_request`\n   - `code_challenge` present and `code_challenge_method` = `S256` -> else `invalid_request`\n   - `launch` = a PA_SMART_LAUNCH row not expired; when PA_SMART_CLIENT.INSURANCE_PLAN_ID is set it must equal the launch's -> else `invalid_request` (\"launch expired or unknown\")\n   - `scope` must contain `launch`; keep only the scopes in ALLOWED_SCOPES (NULL = all supported) -> nothing left: `invalid_scope`\n3. Keep the checked request (client_id, redirect_uri, state, scope, code_challenge, launch) in the server-side session.\n4. If the clinician is not signed in to the EHR application: redirect to the IdP's OpenID Connect authorize URL (the EHR's own IdP app registration; redirect_uri = S2). If already signed in: continue as in S2 step 3.",
+        "parameters": [
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "payer1001-dtr-app",
+            "description": "The payer app's id (PA_SMART_CLIENT.CLIENT_ID)."
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "example": "https://dtr.payer.example/callback"
+          },
+          {
+            "name": "launch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7f3c2a9e41d84b6c9a0e5d1f2b3c4d5e",
+            "description": "LaunchID from A1 (the app received it in the launch URL)."
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "launch openid fhirUser patient/Patient.rs patient/Coverage.rs patient/ServiceRequest.rs patient/QuestionnaireResponse.cru",
+            "description": "Space-separated SMART scopes."
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Returned unchanged to the app."
+          },
+          {
+            "name": "aud",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "example": "https://fhir.provider.example/FHIRAPI/fhir/r4",
+            "description": "Must be the FHIR API base URL (iss)."
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "PKCE: base64url(SHA-256(code_verifier))."
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect: to the IdP sign-in page; or (signed in) to `{redirect_uri}?code={code}&state={state}`; or to `{redirect_uri}?error=...&state={state}`.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "https://dtr.payer.example/callback?code=Q2xq...&state=af0ifjsldkj"
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown client_id or redirect_uri not registered: an error page (no redirect)."
+          }
+        }
+      }
+    },
+    "/smart/idp-callback": {
+      "get": {
+        "tags": [
+          "2. SMART authorization (called by the payer's app)"
+        ],
+        "operationId": "smartIdpCallback",
+        "summary": "S2 - IdP callback (internal: the IdP sends the browser back here)",
+        "description": "Redirect URI registered at the client's IdP for the EHR application. Not called by the payer's app.\n\n1. Finish the OpenID Connect sign-in with the IdP (exchange the IdP code, validate the IdP id_token).\n2. Map the signed-in user to the EHR practitioner id (for fhirUser). Recommended: it must be the same practitioner as the launch's UserPractitionerID; otherwise redirect with `error=access_denied`.\n3. Create the authorization code: 32+ random bytes, base64url. Insert PA_SMART_AUTH_CODE with CODE_HASH = base64url(SHA-256(code)), the session values from S1, the user, EXPIRES_AT = now + 2 minutes.\n4. Redirect to `{redirect_uri}?code={code}&state={state}`.",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "IdP authorization code (OpenID Connect)."
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The EHR's own state value sent to the IdP."
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Set by the IdP when sign-in failed -> redirect to the app with error=access_denied."
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the payer app: `{redirect_uri}?code={code}&state={state}` or `?error=access_denied&state={state}`."
+          }
+        }
+      }
+    },
+    "/smart/token": {
+      "post": {
+        "tags": [
+          "2. SMART authorization (called by the payer's app)"
+        ],
+        "operationId": "smartToken",
+        "summary": "S3 - Token (the payer's app exchanges the code for an access token and the launch context)",
+        "description": "The URL is published by our FHIR API as `token_endpoint`. Must allow CORS (browser-based apps call it directly). Answer headers: `Cache-Control: no-store`, `Pragma: no-cache`.\n\n**Checks**\n1. `grant_type` = `authorization_code` -> else `unsupported_grant_type`.\n2. Client: confidential client = HTTP Basic (client_id:client_secret) checked against CLIENT_SECRET_HASH; public client = `client_id` in the form. Failure -> 401 `invalid_client`.\n3. Read **and delete** the code in one statement (`DELETE ... RETURNING`), so a code works only once. Missing, expired, other client_id, or other redirect_uri -> `invalid_grant`.\n4. PKCE: base64url(SHA-256(code_verifier)) must equal CODE_CHALLENGE -> else `invalid_grant`.\n5. Read the launch (PA_SMART_LAUNCH by LAUNCH_ID).\n\n**Answer**\n- `access_token`: a JWT signed with RS256 (key published at S4). Claims: `iss` = EHR issuer URL, `aud` = FHIR API base URL, `sub` = user id, `client_id`, `scope` (granted, space-separated), `patient`, `fhirUser`, `iat`, `exp` (60 minutes), `jti`.\n- `id_token` only when `openid` was granted: JWT RS256, `aud` = client_id, `sub`, `fhirUser` = {FHIR API base}/Practitioner/{id}, `iat`, `exp`.\n- Launch context from the launch row: `patient`, `encounter` (when present), `fhirContext` (one reference per order, then Coverage/{id}), `appContext` (unchanged, when present), `need_patient_banner` = true.\n- No refresh token (offline_access / online_access are not offered).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri",
+                  "code_verifier"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "The code from S2."
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "description": "Same value as in S1."
+                  },
+                  "code_verifier": {
+                    "type": "string",
+                    "description": "PKCE verifier."
+                  },
+                  "client_id": {
+                    "type": "string",
+                    "description": "Required for public clients (confidential clients use HTTP Basic)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Access token and SMART launch context.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartTokenResponse"
+                },
+                "example": {
+                  "access_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImVoci1zbWFydC0xIn0...",
+                  "token_type": "Bearer",
+                  "expires_in": 3600,
+                  "scope": "launch openid fhirUser patient/Patient.rs patient/Coverage.rs patient/ServiceRequest.rs patient/QuestionnaireResponse.cru",
+                  "id_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImVoci1zbWFydC0xIn0...",
+                  "patient": "pat-2",
+                  "encounter": "enc-2",
+                  "fhirContext": [
+                    {
+                      "reference": "ServiceRequest/ord-2-home-pd"
+                    },
+                    {
+                      "reference": "Coverage/cov-2"
+                    }
+                  ],
+                  "appContext": "{\"coverage-assertion-id\":\"eeea1400c1b04a0f9b0d2c47e1f3a6d8\",\"questionnaire\":[\"http://example.org/fhir/Questionnaire/home-dialysis-adaptive\"],\"order\":\"ServiceRequest/ord-2-home-pd\",\"coverage\":\"Coverage/cov-2\"}",
+                  "need_patient_banner": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "OAuth error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                },
+                "example": {
+                  "error": "invalid_grant",
+                  "error_description": "The code is expired or was already used."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Client authentication failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                },
+                "example": {
+                  "error": "invalid_client"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/smart/jwks": {
+      "get": {
+        "tags": [
+          "2. SMART authorization (called by the payer's app)"
+        ],
+        "operationId": "smartJwks",
+        "summary": "S4 - Public signing keys (JWKS)",
+        "description": "Published by our FHIR API as `jwks_uri`. Public, no authentication. Our FHIR API reads it to verify the access tokens. Contains only public keys; keep the private key in the EHR's key store. Give each key a `kid` and keep the old key here for a while after changing keys.",
+        "responses": {
+          "200": {
+            "description": "JSON Web Key Set.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "keys": [
+                    {
+                      "kty": "RSA",
+                      "use": "sig",
+                      "alg": "RS256",
+                      "kid": "ehr-smart-1",
+                      "n": "0vx7agoebGcQSuu...",
+                      "e": "AQAB"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "LaunchOrder": {
+        "type": "object",
+        "required": [
+          "OrderID",
+          "OrderType"
+        ],
+        "properties": {
+          "OrderID": {
+            "type": "string",
+            "description": "EHR order id (= order-sign decisions[].orderId).",
+            "maxLength": 64
+          },
+          "OrderType": {
+            "type": "string",
+            "description": "CPT -> ServiceRequest, HCPCS -> MedicationRequest.",
+            "enum": [
+              "ServiceRequest",
+              "MedicationRequest"
+            ]
+          }
+        }
+      },
+      "SmartLaunchCreateRequest": {
+        "type": "object",
+        "required": [
+          "InsurancePlanID",
+          "PatientID",
+          "Orders",
+          "AppUrl"
+        ],
+        "properties": {
+          "InsurancePlanID": {
+            "type": "integer",
+            "description": "decisions[].insurancePlanId.",
+            "format": "int32"
+          },
+          "PatientID": {
+            "type": "string",
+            "description": "EHR patient id (= FHIR Patient.id).",
+            "maxLength": 64
+          },
+          "EncounterID": {
+            "type": "string",
+            "description": "Current encounter, if any.",
+            "maxLength": 64,
+            "nullable": true
+          },
+          "UserPractitionerID": {
+            "type": "string",
+            "description": "Practitioner id of the clinician who clicks (fhirUser).",
+            "maxLength": 64,
+            "nullable": true
+          },
+          "CoverageID": {
+            "type": "string",
+            "description": "decisions[].coverageId.",
+            "maxLength": 64,
+            "nullable": true
+          },
+          "Orders": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/LaunchOrder"
+            }
+          },
+          "AppUrl": {
+            "type": "string",
+            "description": "link.url of the message with link.type = \"smart\", unchanged.",
+            "maxLength": 2000,
+            "format": "uri"
+          },
+          "AppContext": {
+            "type": "string",
+            "description": "link.appContext of the same message, unchanged.",
+            "nullable": true
+          }
+        }
+      },
+      "SmartLaunchCreated": {
+        "type": "object",
+        "required": [
+          "LaunchID",
+          "LaunchUrl",
+          "Iss",
+          "ExpiresAt"
+        ],
+        "properties": {
+          "LaunchID": {
+            "type": "string",
+            "description": "32 hex characters, cryptographic random."
+          },
+          "LaunchUrl": {
+            "type": "string",
+            "description": "{AppUrl}?iss={url-encoded Iss}&launch={LaunchID}. Open in a new window.",
+            "format": "uri"
+          },
+          "Iss": {
+            "type": "string",
+            "description": "FHIR API base URL.",
+            "format": "uri"
+          },
+          "ExpiresAt": {
+            "type": "string",
+            "description": "UTC expiry (15 minutes after creation).",
+            "format": "date-time"
+          }
+        }
+      },
+      "SmartLaunchCreateResponse": {
+        "type": "object",
+        "properties": {
+          "SmartLaunchDetail": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SmartLaunchCreated"
+              }
+            ],
+            "nullable": true
+          },
+          "TOKEN_EXPIRED": {
+            "type": "string"
+          },
+          "ERROR_MESSAGE": {
+            "type": "string"
+          }
+        }
+      },
+      "SmartTokenResponse": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "scope",
+          "patient"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "description": "JWT (RS256)."
+          },
+          "token_type": {
+            "type": "string",
+            "description": "Always Bearer.",
+            "enum": [
+              "Bearer"
+            ]
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Seconds (3600)."
+          },
+          "scope": {
+            "type": "string",
+            "description": "Granted scopes, space-separated."
+          },
+          "id_token": {
+            "type": "string",
+            "description": "Only when openid was granted."
+          },
+          "patient": {
+            "type": "string",
+            "description": "Launch PATIENT_ID."
+          },
+          "encounter": {
+            "type": "string",
+            "description": "Launch ENCOUNTER_ID (when present)."
+          },
+          "fhirContext": {
+            "type": "array",
+            "description": "One reference per order, then Coverage/{id}.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "appContext": {
+            "type": "string",
+            "description": "The payer's appContext from the CRD card, unchanged (when present)."
+          },
+          "need_patient_banner": {
+            "type": "boolean",
+            "description": "Always true."
+          }
+        }
+      },
+      "OAuthError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "OAuth 2.0 error code.",
+            "enum": [
+              "invalid_request",
+              "invalid_client",
+              "invalid_grant",
+              "unauthorized_client",
+              "unsupported_grant_type",
+              "invalid_scope"
+            ]
+          },
+          "error_description": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+};
+window.onload = function () {
+  SwaggerUIBundle({ spec: spec, dom_id: "#swagger-ui", deepLinking: true, docExpansion: "list",
+                    defaultModelsExpandDepth: 1, tryItOutEnabled: false });
+};
+</script>
+</body>
+</html>

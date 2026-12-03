@@ -26,7 +26,7 @@ public class CrdController : ControllerBase
     /// insurancePlanId, and reads pa-needed / doc-needed from the payer's answer.
     ///
     /// What to do with each decision:
-    /// - **callDtr = true** → the payer's questionnaire must be filled in. The message link (type "smart") is the payer's SMART DTR app link exactly as the payer sent it (url, appContext); how it is launched is not decided yet.
+    /// - **callDtr = true** → the payer's questionnaire must be filled in. The message link (type "smart") is the payer's SMART DTR app link exactly as the payer sent it (url, appContext). The EHR passes url and appContext to its launch API (A1) and opens the returned LaunchUrl (DTR SMART Launch API Specification).
     /// - **callPas = true** → POST /pas/requests (after DTR when both are true).
     /// - both false → nothing more is needed for that order.
     ///

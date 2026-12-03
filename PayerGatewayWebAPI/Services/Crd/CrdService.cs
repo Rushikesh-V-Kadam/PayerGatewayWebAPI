@@ -391,8 +391,8 @@ public class CrdService
 
     /// <summary>
     /// Card -> EHR message. The payer's link is passed to the EHR as the payer sent it (label, url, type, appContext):
-    /// the gateway does not launch or rewrite DTR links. A "smart" link is the payer's SMART DTR app; how the EHR
-    /// launches it is not decided yet (TODO: DTR flow).
+    /// the gateway does not launch or rewrite DTR links. A "smart" link is the payer's SMART DTR app; the EHR launches it
+    /// with its own launch API (A1) from url and appContext (DTR SMART Launch API Specification).
     /// </summary>
     private static EhrMessage ToMessage(CdsCard card)
     {

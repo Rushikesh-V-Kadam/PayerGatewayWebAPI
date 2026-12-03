@@ -3,7 +3,8 @@ namespace PayerGatewayWebAPI.Models.Responses;
 /// <summary>
 /// A link on a message, exactly as the payer sent it on its CDS Hooks card (the gateway does not change it).
 /// type "smart" = the payer's SMART DTR app; type "absolute" = a normal web page.
-/// TODO: how the EHR launches a "smart" link (DTR flow) is not decided yet.
+/// DTR flow: for a "smart" link the EHR calls its own launch API (A1, AppUrl = url, AppContext = appContext) and opens the
+/// returned LaunchUrl ({url}?iss={FHIR API}&amp;launch={LaunchID}); see "DTR SMART Launch API Specification".
 /// </summary>
 public class EhrMessageLink
 {

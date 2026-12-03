@@ -63,8 +63,9 @@ public class PayerSettings
 
     /// <summary>
     /// Optional. Launch URL of the payer's SMART DTR app (column DTR_APP_LAUNCH_URL). Empty = null.
-    /// Kept for the DTR flow, which is not decided yet: the gateway reads it but does not use it now. CRD order-sign
-    /// passes the link on the payer's card to the EHR unchanged.
+    /// Kept for information only (column kept to avoid table changes): the gateway reads it but does not use it. CRD
+    /// order-sign passes the link on the payer's card to the EHR unchanged, so the DTR app URL is decided by the payer's
+    /// card (for the mock payer: its setting Payer.DtrAppLaunchUrl).
     /// </summary>
     public string? DtrAppLaunchUrl { get; set; }
 

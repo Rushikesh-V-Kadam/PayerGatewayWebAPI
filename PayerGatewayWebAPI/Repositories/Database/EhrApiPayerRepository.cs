@@ -123,7 +123,7 @@ public class EhrApiPayerRepository : IPayerRepository
             payer.TimeoutSeconds = timeoutSeconds.Value;
         }
 
-        // Kept for the DTR flow (not decided yet); not used by CRD now.
+        // Kept for information only (column kept); CRD order-sign passes the payer card's DTR link unchanged.
         payer.DtrAppLaunchUrl = ReadText(row, "dtrAppLaunchUrl");
         return payer;
     }
