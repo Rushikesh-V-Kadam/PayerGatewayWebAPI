@@ -19,7 +19,7 @@ namespace PayerGatewayWebAPI.Services.Pas;
 /// STEP 3 - PAS (Prior Authorization Support). Sends prior authorization requests to the payer named by the EHR
 /// and tracks the decision.
 ///
-///   submit  : EHR request -> FHIR data from the FHIR API (+ completed DTR forms, documents) -> PAS Bundle
+///   submit  : EHR request -> FHIR data from the FHIR API (+ the named DTR forms, documents) -> PAS Bundle
 ///             -> POST {payer}/Claim/$submit -> ClaimResponse -> PriorAuthDecision -> saved, returned
 ///   update  : same, with the Claim Update profile; removed orders are sent as cancelled lines
 ///   cancel  : every line sent as cancelled
@@ -183,7 +183,7 @@ public class PasService
             }
         }
 
-        List<JsonObject> forms = await ReadFormsAsync(request, orderIds, ct);
+        List<JsonObject> forms = await ReadFormsAsync(request, ct);
         List<JsonObject> documents = await ReadDocumentsAsync(request.DocumentIds, ct);
 
         // ---- 3. orders removed on update become cancelled lines; every order keeps its line number
@@ -572,6 +572,12 @@ public class PasService
             problems.Add("questionnaireResponseIds cannot be sent when includeDtr is false.");
         }
 
+        // CLIENT-EHR: the client has no API that lists the forms of a patient, so the gateway cannot find them by itself
+        if (request.IncludeDtr == true && TextHelper.Distinct(request.QuestionnaireResponseIds).Count == 0)
+        {
+            problems.Add("questionnaireResponseIds must contain at least one form id when includeDtr is true.");
+        }
+
         if (problems.Count > 0)
         {
             throw new ApiException(400, "The request is not valid.", problems);
@@ -611,14 +617,14 @@ public class PasService
     }
 
     /// <summary>
-    /// The forms named in the request, plus completed forms already saved for these orders (DTR, via qr-context).
+    /// The DTR forms named in the request (questionnaireResponseIds), each read by its id; a missing form is an error (404).
+    /// CLIENT-EHR: no search by patient - the client's EHR has only "get one form by its id".
     /// </summary>
-    private async Task<List<JsonObject>> ReadFormsAsync(PriorAuthRequest request, List<string> orderIds, CancellationToken ct)
+    private async Task<List<JsonObject>> ReadFormsAsync(PriorAuthRequest request, CancellationToken ct)
     {
         List<JsonObject> forms = new List<JsonObject>();
-        List<string> added = new List<string>();
 
-        // The EHR said the orders need no DTR (CRD callDtr = false): no QuestionnaireResponse read or search at all.
+        // The EHR said the orders need no DTR (CRD callDtr = false): no QuestionnaireResponse is read.
         if (request.IncludeDtr != true)
         {
             return forms;
@@ -632,38 +638,8 @@ public class PasService
                 throw new ApiException(404, "QuestionnaireResponse " + formId + " was not found at the FHIR API.");
             }
             forms.Add(form);
-            added.Add(formId);
         }
 
-        Bundle saved = await _fhir.SearchAsync("QuestionnaireResponse?patient=" + Uri.EscapeDataString(request.PatientId), ct);
-        foreach (JsonObject form in saved.ResourcesOfType("QuestionnaireResponse"))
-        {
-            string? id = FhirJson.Id(form);
-            if (id == null || added.Contains(id))
-            {
-                continue;
-            }
-            string? status = FhirJson.GetString(form, "status");
-            bool finished = status == "completed" || status == "amended";
-            if (!finished)
-            {
-                continue;
-            }
-            // attached when the form is for at least one of the orders of this request
-            bool forTheseOrders = false;
-            foreach (string formOrderId in PasBundleBuilder.FormOrderIds(form))
-            {
-                if (orderIds.Contains(formOrderId))
-                {
-                    forTheseOrders = true;
-                }
-            }
-            if (forTheseOrders)
-            {
-                forms.Add(form);
-                added.Add(id);
-            }
-        }
         return forms;
     }
 

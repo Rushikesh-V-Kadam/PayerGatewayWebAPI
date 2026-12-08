@@ -6,7 +6,7 @@ namespace PayerGatewayWebAPI.Models.Requests;
 /// <summary>
 /// Body of POST /pas/requests (submit) and PUT /pas/requests/{requestId} (update).
 /// The gateway turns it into a PAS request Bundle and calls the payer's Claim/$submit.
-/// Completed DTR forms for these orders are attached automatically.
+/// The DTR forms named in questionnaireResponseIds are attached.
 /// </summary>
 public class PriorAuthRequest
 {
@@ -93,7 +93,7 @@ public class PriorAuthRequest
     public string? ReferringPractitionerId { get; set; }
 
     /// <summary>
-    /// Required on submit and update. true: completed DTR forms of these orders are found and attached (plus questionnaireResponseIds).
+    /// Required on submit and update. true: the DTR forms in questionnaireResponseIds are attached (at least one id is required).
     /// false: no DTR form is read or attached and no DTR call is made; send false when CRD answered callDtr = false.
     /// </summary>
     /// <example>true</example>
@@ -102,8 +102,8 @@ public class PriorAuthRequest
     [Required]
     public bool? IncludeDtr { get; set; }
 
-    /// <summary>Extra DTR forms to attach. Completed forms saved for these orders are attached automatically. Not allowed when includeDtr is false.</summary>
-    /// <example>[]</example>
+    /// <summary>Ids of the DTR forms (QuestionnaireResponse) to attach. Required when includeDtr is true; not allowed when it is false.</summary>
+    /// <example>["qr-frm-235b7ad69e85"]</example>
     public List<string> QuestionnaireResponseIds { get; set; } = new();
 
     /// <summary>EHR documents (DocumentReference ids) to attach now; the file content is embedded.</summary>

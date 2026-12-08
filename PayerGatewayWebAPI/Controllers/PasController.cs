@@ -29,7 +29,7 @@ public class PasController : ControllerBase
     /// <remarks>
     /// Call when order-sign returned callPas = true (after DTR when callDtr was also true).
     /// The gateway builds the PAS Bundle with the Claim, patient, coverage, organization, practitioner and orders,
-    /// attaches **completed DTR forms of these orders automatically**, plus the documents in documentIds (file embedded).
+    /// attaches **the DTR forms in questionnaireResponseIds** (required when includeDtr = true), plus the documents in documentIds (file embedded).
     ///
     /// overallStatus in the answer: approved | partially-approved | denied | pended | not-required | contact-payer.
     /// When pended, the payer may ask for more (informationRequests) → CDex attachments.
