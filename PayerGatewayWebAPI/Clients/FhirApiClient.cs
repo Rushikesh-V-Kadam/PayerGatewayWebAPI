@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -14,18 +15,22 @@ namespace PayerGatewayWebAPI.Clients;
 /// <summary>
 /// Talks to the FHIR API (the gateway never calls the EHR's read APIs itself).
 ///   GET  {fhir}/{type}/{id}, {fhir}/{type}?...     Patient, Coverage, orders, Organization, documents, DTR forms (QuestionnaireResponse)
-/// No authentication: the FHIR API has no access checks for now (the mechanism is not decided yet).
+/// Authentication (switch FhirApiToken:Enabled; off = no token is sent): when on, every call to the FHIR API carries "Authorization: Bearer {token}", an Azure Entra ID access token
+/// from FhirApiTokenProvider (client credentials flow, settings "FhirApiToken"). The token is sent only to addresses
+/// under FhirApi:BaseUrl, never to another server (e.g. a complete document file address that points elsewhere).
 /// </summary>
 public class FhirApiClient
 {
     private readonly IHttpClientFactory _httpFactory;
     private readonly FhirApiSettings _settings;
+    private readonly FhirApiTokenProvider _tokenProvider;
 
     /// <summary>Created by dependency injection.</summary>
-    public FhirApiClient(IHttpClientFactory httpFactory, IOptions<FhirApiSettings> settings)
+    public FhirApiClient(IHttpClientFactory httpFactory, IOptions<FhirApiSettings> settings, FhirApiTokenProvider tokenProvider)
     {
         _httpFactory = httpFactory;
         _settings = settings.Value;
+        _tokenProvider = tokenProvider;
     }
 
     /// <summary>FHIR base URL of the FHIR API (also sent to payers as fhirServer).</summary>
@@ -225,6 +230,19 @@ public class FhirApiClient
     }
 
     /// <summary>
+    /// True when the address is on the FHIR API (starts with FhirApi:BaseUrl). Only then is the access token sent.
+    /// </summary>
+    private bool IsFhirApiAddress(Uri? address)
+    {
+        if (address == null)
+        {
+            return false;
+        }
+        string baseUrl = GetBaseUrl() + "/";
+        return address.AbsoluteUri.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Sends with the configured timeout and returns the body text.
     /// notFoundIsEmpty = true: a 404 returns "" (resource does not exist). Other errors -> FhirApiException.
     /// </summary>
@@ -233,6 +251,13 @@ public class FhirApiClient
         using (request)
         using (CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
+            // Entra ID access token for the FHIR API (only when switched on, and only for FHIR API addresses)
+            if (_tokenProvider.IsEnabled() && IsFhirApiAddress(request.RequestUri))
+            {
+                string accessToken = await _tokenProvider.GetAccessTokenAsync(ct);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            }
+
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _settings.TimeoutSeconds)));
             HttpClient http = _httpFactory.CreateClient();
             try
@@ -244,6 +269,13 @@ public class FhirApiClient
                         return string.Empty;
                     }
                     string text = await response.Content.ReadAsStringAsync(timeout.Token);
+                    if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        // the FHIR API refused the token (wrong audience / tenant, expired, or the app is not allowed)
+                        throw new FhirApiException(label + " refused the gateway's access token (HTTP " + (int)response.StatusCode
+                            + "). Check that FhirApiToken:Scope is the FHIR API's scope and that the FHIR API's AzureAd settings "
+                            + "accept this app. " + TextHelper.Shorten(text, 300));
+                    }
                     if (!response.IsSuccessStatusCode)
                     {
                         throw new FhirApiException(label + " returned HTTP " + (int)response.StatusCode + ": " + TextHelper.Shorten(text, 300));

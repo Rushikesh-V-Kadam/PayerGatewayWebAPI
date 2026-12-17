@@ -1,11 +1,13 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using PayerGatewayWebAPI.Helpers;
 using PayerGatewayWebAPI.Models.Responses;
 
 namespace PayerGatewayWebAPI.Controllers;
 
-/// <summary>Public endpoints: a health check, and "/" -> Swagger.</summary>
+/// <summary>Public endpoints (no token needed, also when Authentication:Enabled is true): a health check, and "/" -> Swagger.</summary>
 [ApiController]
+[AllowAnonymous]
 public class WellKnownController : ControllerBase
 {
     /// <summary>Simple "is the gateway running" check.</summary>

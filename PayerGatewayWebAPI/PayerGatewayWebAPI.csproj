@@ -23,6 +23,10 @@
     <!-- Swagger UI: API documentation and testing -->
     <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.2.3" />
+    <!-- Azure Entra ID (Azure AD): bearer token validation (AddMicrosoftIdentityWebApi in Startup.cs). It also brings
+         MSAL (Microsoft.Identity.Client), used by FhirApiTokenProvider for the FHIR API token.
+         TODO: update to the latest stable version in NuGet Package Manager before the build. -->
+    <PackageReference Include="Microsoft.Identity.Web" Version="3.8.2" />
   </ItemGroup>
 
 </Project>

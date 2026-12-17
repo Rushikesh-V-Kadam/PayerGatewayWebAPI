@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Formatters;
+using Microsoft.Identity.Web;
 using Microsoft.OpenApi;
 using PayerGatewayWebAPI.Clients;
 using PayerGatewayWebAPI.Configuration;
@@ -26,15 +28,29 @@ namespace PayerGatewayWebAPI;
 ///   STEP 2  DTR      not in the gateway for now: order-sign passes the payer's DTR link to the EHR as received
 ///   STEP 3  PAS      POST /pas/requests, PUT / cancel / GET / inquire (no Subscription: the client EHR's job inquires)
 ///   STEP 4  CDex     GET  /cdex/requests/{requestId}/information-requests, POST .../attachments (no payer push)
+///
+/// Authentication (Azure Entra ID), with on / off switches until the client registers the apps in Entra ID:
+///   - Authentication:Enabled = true: calls INTO the gateway need "Authorization: Bearer {token}" issued by Entra ID for
+///     this API (section "AzureAd", checked by Microsoft.Identity.Web). Public without a token: /health, "/" and Swagger UI.
+///   - FhirApiToken:Enabled = true: calls FROM the gateway to the FHIR API carry the gateway's own token
+///     (client credentials, section "FhirApiToken").
+///   - calls to payers and to the EHR data API are unchanged (no Entra ID token is sent to them).
 /// </summary>
 public class Startup
 {
     private readonly IConfiguration _configuration;
+    private readonly AuthenticationSettings _authentication;
 
-    /// <summary>Receives appsettings.json (and environment overrides).</summary>
+    /// <summary>Receives appsettings.json (and environment overrides) and reads the security switch once.</summary>
     public Startup(IConfiguration configuration)
     {
         _configuration = configuration;
+        AuthenticationSettings? authentication = configuration.GetSection(AuthenticationSettings.SectionName).Get<AuthenticationSettings>();
+        if (authentication == null)
+        {
+            authentication = new AuthenticationSettings();   // section missing: security off
+        }
+        _authentication = authentication;
     }
 
     /// <summary>Registers settings, clients, storage, workflow services, MVC, error handling and Swagger.</summary>
@@ -44,6 +60,21 @@ public class Startup
         services.Configure<FhirApiSettings>(_configuration.GetSection(FhirApiSettings.SectionName));
         services.Configure<EhrSettings>(_configuration.GetSection(EhrSettings.SectionName));
         services.Configure<WorkflowSettings>(_configuration.GetSection(WorkflowSettings.SectionName));
+        services.Configure<FhirApiTokenSettings>(_configuration.GetSection(FhirApiTokenSettings.SectionName));
+
+        // ------------------------------------------------------------ 1b. authentication: Azure Entra ID bearer tokens
+        // Validates the "Authorization: Bearer ..." token of each call against the "AzureAd" section (Instance, TenantId,
+        // ClientId, Audience). AllowWebApiToBeAuthorizedByACL = true: tokens of applications (client credentials flow) are
+        // accepted without an app role. Only when Authentication:Enabled is true; then every controller needs a valid
+        // token (Configure below), except WellKnownController ([AllowAnonymous]).
+        if (_authentication.Enabled)
+        {
+            services
+                .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+                .AddMicrosoftIdentityWebApi(_configuration.GetSection("AzureAd"));
+        }
+        // No scope or role rules yet: a valid token is enough.
+        services.AddAuthorization();
 
         // ------------------------------------------------------------ 2. HTTP (one factory; each client sets its own timeout per call)
         // HttpClient has a built-in limit of 100 seconds. It is switched off here (ConfigureHttpClient), because every
@@ -51,6 +82,8 @@ public class Startup
         services.AddHttpClient(Microsoft.Extensions.Options.Options.DefaultName, ConfigureHttpClient);
 
         // ------------------------------------------------------------ 3. clients and payers (one instance for the app)
+        // FhirApiTokenProvider: one instance, so MSAL's token cache is shared by every FHIR API call
+        services.AddSingleton<FhirApiTokenProvider>();
         services.AddSingleton<FhirApiClient>();
         services.AddSingleton<EhrDataClient>();
         services.AddSingleton<PayerRegistry>();
@@ -88,16 +121,33 @@ public class Startup
         // ------------------------------------------------------------ 7. Swagger
         services.AddEndpointsApiExplorer();
         services.AddSwaggerGen(ConfigureSwagger);
+        if (_authentication.Enabled)
+        {
+            // "Authorize" button in Swagger UI, only when security is on
+            services.AddSwaggerGen(AddSwaggerBearerToken);
+        }
     }
 
-    /// <summary>The request pipeline: errors first, then Swagger, CORS and the controllers.</summary>
+    /// <summary>The request pipeline: errors first, then Swagger, CORS, the token check and the controllers.</summary>
     public void Configure(WebApplication app)
     {
         app.UseExceptionHandler();
         app.UseSwagger();
         app.UseSwaggerUI(ConfigureSwaggerUi);
         app.UseCors();
-        app.MapControllers();
+        if (_authentication.Enabled)
+        {
+            app.UseAuthentication();   // reads and checks the bearer token
+            app.UseAuthorization();    // 401 when the token is missing or not valid
+            // every controller needs a token, except the ones marked [AllowAnonymous] (/health, "/")
+            app.MapControllers().RequireAuthorization();
+            app.Logger.LogInformation("Authentication is ON: Azure Entra ID bearer token required.");
+        }
+        else
+        {
+            app.MapControllers();
+            app.Logger.LogWarning("Authentication is OFF (Authentication:Enabled = false): no token is checked. Turn it on once the Entra ID apps are registered.");
+        }
     }
 
     // ================================================================== option methods (named methods instead of lambdas)
@@ -158,6 +208,8 @@ public class Startup
             "3. **PAS** - `POST /pas/requests`: send the prior authorization request. For a pended request, call `inquire` later.\n" +
             "4. **CDex** - when the payer asks for more, send the documents with `attachments`.\n\n" +
             "Every request names the payer with `insurancePlanId`. All data is saved in the EHR database.\n\n" +
+            "**Authentication**: switched by `Authentication:Enabled`. When on: Azure Entra ID bearer token; click **Authorize** " +
+            "and paste an access token for this API (only the token, without the word Bearer). `/health` never needs a token.\n\n" +
             "Errors always look like `{ \"error\": \"...\", \"details\": [ ... ], \"traceId\": \"...\" }`.";
         options.SwaggerDoc("v1", info);
 
@@ -169,6 +221,30 @@ public class Startup
 
         // non-nullable properties are shown as required
         options.SupportNonNullableReferenceTypes();
+    }
+
+    /// <summary>"Authorize" button in Swagger UI: sends the pasted token as "Authorization: Bearer &lt;token&gt;".</summary>
+    private static void AddSwaggerBearerToken(SwaggerGenOptions options)
+    {
+        OpenApiSecurityScheme scheme = new OpenApiSecurityScheme();
+        scheme.Type = SecuritySchemeType.Http;
+        scheme.Scheme = "bearer";
+        scheme.BearerFormat = "JWT";
+        scheme.In = ParameterLocation.Header;
+        scheme.Description = "Azure Entra ID access token for the Payer Gateway. Paste only the token (without \"Bearer \").";
+        options.AddSecurityDefinition(BearerSchemeName, scheme);
+        options.AddSecurityRequirement(CreateBearerRequirement);
+    }
+
+    /// <summary>Name of the bearer token security scheme in the Swagger document.</summary>
+    private const string BearerSchemeName = "Bearer";
+
+    /// <summary>Every operation lists the bearer token (endpoints with [AllowAnonymous] simply ignore it).</summary>
+    private static OpenApiSecurityRequirement CreateBearerRequirement(OpenApiDocument document)
+    {
+        OpenApiSecurityRequirement requirement = new OpenApiSecurityRequirement();
+        requirement.Add(new OpenApiSecuritySchemeReference(BearerSchemeName, document), new List<string>());
+        return requirement;
     }
 
     /// <summary>Swagger UI options: page title, request duration and the Schema tab opened first.</summary>
